@@ -1264,6 +1264,18 @@
       }
     }
 
+    // 評価値の変動（手番側から見た差分）からアノテーションを判定する関数
+      function calculateAnnotation(prevEval, currentEval, isWhiteMove) {
+        // 白番なら評価値が上がるとプラス、黒番なら評価値が下がるとプラス（手番側にとっての得失点）
+        const diff = isWhiteMove ? (currentEval - prevEval) : (prevEval - currentEval);
+
+        if (diff <= -2.5) return '??'; // 大悪手 (Blunder)
+        if (diff <= -1.2) return '?';  // 悪手 (Mistake)
+        if (diff <= -0.6) return '?!'; // 疑問手 (Inaccuracy)
+        if (diff >= 1.5)  return '!';  // 好手 (Good)
+        return '';
+      }
+
     // 現在の盤面からFEN文字列を生成
     function boardToFEN() {
       let fen = '';
@@ -2587,7 +2599,25 @@ function updateAiThinkingUI() {
         boardBefore
       );
 
+      // 1. 動かす前の評価値を取得（初手の場合は 0.0）
+      const prevEval = moveHistory.length > 0 ? moveHistory[moveHistory.length - 1].eval : 0.0;
       const evalScore = evaluateBoardSimple(board, 'w');
+      
+      // 2. 白番か黒番かに応じてアノテーション（評価記号）を算出
+      const isWhiteMove = (turn === 'w');
+      const annotation = calculateAnnotation(prevEval, evalScore, isWhiteMove);
+
+      // 3. 基本のSAN文字列（checkやmateの記号の前、あるいは末尾）にアノテーションを結合
+      // 例: "Nf6" + "?" -> "Nf6?"
+      let finalSan = san;
+      if (annotation) {
+        // '+' や '#' が末尾にある場合はその手前に挿入、なければ末尾に追加
+        if (finalSan.endsWith('+') || finalSan.endsWith('#')) {
+          finalSan = finalSan.slice(0, -1) + annotation + finalSan.slice(-1);
+        } else {
+          finalSan += annotation;
+        }
+      }
 
       const moveRecord = {
         from, to,
@@ -2601,10 +2631,10 @@ function updateAiThinkingUI() {
         prevHalfmove: halfmoveClock,
         boardState: cloneBoard(board),
         eval: evalScore,
-        san
+        san: finalSan,
+        annotation: annotation // 判定した記号を保持しておく
       };
       moveHistory.push(moveRecord);
-
       if (timerMode === 'fisher' && incrementSec > 0) {
         if (turn === 'w') {
           whiteTime += incrementSec;
@@ -3462,6 +3492,59 @@ function updateAiThinkingUI() {
       }
     }
 
+    // 棋譜セルに評価記号の色を反映して出力するヘルパー関数
+    function formatMoveCell(tdElement, moveObj, isSelected) {
+      const san = moveObj.san;
+      const ann = moveObj.annotation;
+
+      // 基本のテキストを設定
+      tdElement.textContent = san;
+
+      // すでに付いているかもしれない色クラスを一旦リセット
+      tdElement.className = `py-1.5 px-2 transition-colors ${isSelected ? 'bg-slate-200 font-bold rounded' : ''}`;
+
+      if (!ann) return;
+
+      // 評価記号に応じて、セルの背景色と文字色を動的に変更
+      if (ann === '??' || ann === '?') {
+        // 悪手・大悪手：薄い赤の背景 ＋ 赤文字
+        tdElement.classList.add('bg-rose-100', 'text-rose-700', 'font-bold', 'rounded');
+      } else if (ann === '?!') {
+        // 疑問手：薄いオレンジの背景 ＋ オレンジ文字
+        tdElement.classList.add('bg-amber-100', 'text-amber-700', 'font-bold', 'rounded');
+      } else if (ann === '!') {
+        // 好手：薄い緑の背景 ＋ 緑文字
+        tdElement.classList.add('bg-emerald-100', 'text-emerald-700', 'font-bold', 'rounded');
+      }
+    }
+
+    // 棋譜セルに評価記号の色と背景色を反映して出力する関数
+    function formatMoveCell(tdElement, moveObj, isSelected) {
+      const san = moveObj.san;
+      const ann = moveObj.annotation;
+
+      // 基本のテキストを設定
+      tdElement.textContent = san;
+
+      // 基本のクラス設定（選択中の場合はハイライト）
+      tdElement.className = `py-1.5 px-2 transition-colors ${isSelected ? 'bg-slate-200 font-bold rounded' : ''}`;
+
+      if (!ann) return;
+
+      // 評価記号に応じて、セルの背景色と文字色を動的に変更
+      if (ann === '??' || ann === '?') {
+        // 悪手・大悪手：薄い赤の背景 ＋ 赤文字
+        tdElement.classList.add('bg-rose-100', 'text-rose-700', 'font-bold', 'rounded');
+      } else if (ann === '?!') {
+        // 疑問手：薄いオレンジの背景 ＋ オレンジ文字
+        tdElement.classList.add('bg-amber-100', 'text-amber-700', 'font-bold', 'rounded');
+      } else if (ann === '!') {
+        // 好手：薄い緑の背景 ＋ 緑文字
+        tdElement.classList.add('bg-emerald-100', 'text-emerald-700', 'font-bold', 'rounded');
+      }
+    }
+
+    // 棋譜テーブルを描画する関数（formatMoveCellを呼び出すように修正）
     function renderHistoryTable() {
       const tbody = document.getElementById('move-history-table');
       if (!tbody) return;
@@ -3479,14 +3562,20 @@ function updateAiThinkingUI() {
         tdNum.className = 'py-1.5 px-2 text-slate-400 text-xs';
         tdNum.textContent = `${moveNum}.`;
 
+        // 白の指し手セルの描画
+        const isWhiteSelected = (replayIndex === i);
         const tdWhite = document.createElement('td');
-        tdWhite.className = `py-1.5 px-2 ${replayIndex === i ? 'bg-slate-200 font-bold rounded' : ''}`;
-        tdWhite.textContent = wMove ? wMove.san : '';
+        if (wMove) {
+          formatMoveCell(tdWhite, wMove, isWhiteSelected);
+        }
         tdWhite.onclick = () => jumpToReplayIndex(i);
 
+        // 黒の指し手セルの描画
+        const isBlackSelected = (replayIndex === i + 1);
         const tdBlack = document.createElement('td');
-        tdBlack.className = `py-1.5 px-2 ${replayIndex === i + 1 ? 'bg-slate-200 font-bold rounded' : ''}`;
-        tdBlack.textContent = bMove ? bMove.san : '';
+        if (bMove) {
+          formatMoveCell(tdBlack, bMove, isBlackSelected);
+        }
         tdBlack.onclick = () => jumpToReplayIndex(i + 1);
 
         tr.appendChild(tdNum);
