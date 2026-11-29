@@ -269,8 +269,8 @@
             </div>
             
             <!-- 中央のバランスバー（スマホ:横幅で表現 / PC:高さで表現） -->
-            <div id="mat-track" class="relative h-2.5 sm:h-auto flex-1 sm:w-2.5 bg-slate-800 dark:bg-slate-900 rounded-full overflow-hidden mx-3 sm:mx-0 sm:my-2 flex flex-row sm:flex-col justify-end">
-              <div id="mat-fill" class="h-full sm:w-full bg-slate-100 dark:bg-slate-200 transition-all duration-300" style="width: 50%; height: 50%;"></div>
+            <div id="mat-track" class="relative h-2.5 sm:h-auto flex-1 sm:w-2.5 bg-slate-900 rounded-full overflow-hidden mx-3 sm:mx-0 sm:my-2 flex flex-row sm:flex-col justify-end border border-slate-700">
+              <div id="mat-fill" class="h-full sm:w-full bg-slate-300 transition-all duration-300" style="width: 50%; height: 50%;"></div>
             </div>
 
             <!-- 白側（スマホ:右 / PC:下 ※反転時は逆） -->
@@ -2255,6 +2255,7 @@ function updateAiThinkingUI() {
             dom.pieceSpan.style.fontSize = `${dom.container.clientWidth * 0.75}px`;
             dom.pieceSpan.textContent = getPieceUnicode(piece.t, piece.c);
             dom.pieceSpan.style.display = 'block';
+            dom.pieceSpan.style.opacity = '1'; // ← この1行を追加してください
           } else {
             dom.pieceSpan.textContent = '';
             dom.pieceSpan.style.display = 'none';
@@ -2272,8 +2273,11 @@ function updateAiThinkingUI() {
           } else {
             dom.guideDot.classList.add('hidden');
             dom.guideRing.classList.add('hidden');
+            
           }
+          dom.container.onpointerdown = (e) => onPointerDown(r, c, dom.container, e);
         }
+        
       }
 
       updateCheckLine();
@@ -2321,6 +2325,171 @@ function updateAiThinkingUI() {
       document.getElementById('promotion-modal').classList.remove('hidden');
     }
 
+// --- ドラッグ＆ドロップ用の一時変数 ---
+    let isDragging = false;
+    let dragPiece = null;
+    let dragStartSquare = null;
+    let dragTimer = null;
+    let pendingPointerEvent = null;
+
+    // 1. 駒に触れたとき（pointerdown）
+    function onPointerDown(r, c, domElement, e) {
+      if (isEditorMode || isAnimating || isPromoting || isGameOver || isAiThinking || replayIndex >= 0) return;
+      if (aiEnabled && turn !== playerColor) return;
+
+      const piece = board[r][c];
+      if (!piece || piece.c !== turn) return;
+
+      dragStartSquare = { r, c };
+      dragPiece = piece;
+      pendingPointerEvent = e;
+
+      if (dragTimer) clearTimeout(dragTimer);
+
+      // 約250ミリ秒（0.25秒）長押しされたらドラッグモードに移行
+      dragTimer = setTimeout(() => {
+        isDragging = true;
+
+        selectedSquare = { r, c };
+        validMoves = getLegalMoves(board, turn, castlingRights, enPassantTarget).filter(m => m.from.r === r && m.from.c === c);
+        updateBoardDOM();
+
+        const boardContainer = document.getElementById('board-container');
+        const rect = boardContainer.getBoundingClientRect();
+        const sqSize = rect.width / 8;
+
+        let floater = document.getElementById('floating-piece');
+        let floaterInner = document.getElementById('floating-piece-inner');
+        if (!floater) {
+          floater = document.createElement('div');
+          floater.id = 'floating-piece';
+          floaterInner = document.createElement('span');
+          floaterInner.id = 'floating-piece-inner';
+          floater.appendChild(floaterInner);
+          boardContainer.appendChild(floater);
+        }
+
+        const displayR = isFlipped ? 7 - r : r;
+        const displayC = isFlipped ? 7 - c : c;
+        const startX = displayC * sqSize;
+        const startY = displayR * sqSize;
+
+        const colorClass = piece.c === 'w' ? 'white-piece' : 'black-piece';
+        const isRotated = isBoardFocusMode && (piece.c === (isFlipped ? 'w' : 'b'));
+        const rotateClass = isRotated ? 'rotate-180-fixed' : '';
+
+        floater.className = 'absolute pointer-events-none z-50 flex items-center justify-center';
+        floater.style.width = `${sqSize}px`;
+        floater.style.height = `${sqSize}px`;
+        floater.style.transition = 'none';
+        floater.style.transform = `translate3d(${startX}px, ${startY}px, 0)`;
+        floater.style.willChange = 'transform';
+        floater.style.backfaceVisibility = 'hidden';
+        floater.style.display = 'flex';
+
+        const comp = window.getComputedStyle(domElement.querySelector('span'));
+        floaterInner.className = `font-normal select-none leading-none ${colorClass} ${rotateClass}`;
+        floaterInner.style.fontSize = comp.fontSize || `${sqSize * 0.75}px`;
+        floaterInner.textContent = getPieceUnicode(piece.t, piece.c);
+
+        const spanEl = domElement.querySelector('span');
+        if (spanEl) spanEl.style.opacity = '0';
+
+        triggerVibration(20); // 長押し成功時に振動
+      }, 250);
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      e.preventDefault();
+    }
+
+    // 2. 指やマウスを動かしているとき（pointermove）
+    function onPointerMove(e) {
+      // ドラッグ開始前に大きく指が動いた場合は、スクロール等の意図とみなして長押しタイマーをキャンセル
+      if (!isDragging && dragTimer && pendingPointerEvent) {
+        const dx = Math.abs(e.clientX - pendingPointerEvent.clientX);
+        const dy = Math.abs(e.clientY - pendingPointerEvent.clientY);
+        if (dx > 12 || dy > 12) {
+          clearTimeout(dragTimer);
+          dragTimer = null;
+        }
+      }
+
+      if (!isDragging) return;
+      const boardContainer = document.getElementById('board-container');
+      const rect = boardContainer.getBoundingClientRect();
+
+      const x = e.clientX - rect.left - (rect.width / 16);
+      const y = e.clientY - rect.top - (rect.height / 16);
+
+      const floater = document.getElementById('floating-piece');
+      if (floater) {
+        floater.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+    }
+
+    // 3. 指やマウスを離したとき（pointerup）
+    function onPointerUp(e) {
+      if (dragTimer) {
+        clearTimeout(dragTimer);
+        dragTimer = null;
+      }
+
+      const wasDragging = isDragging;
+      isDragging = false;
+
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+
+      const floater = document.getElementById('floating-piece');
+      if (floater) floater.style.display = 'none';
+
+      updateBoardDOM(); // 念のため駒の表示を完全に復元
+
+      // ドラッグに移行する前に指を離していた場合は「通常のタップ」として処理
+      if (!wasDragging) {
+        if (dragStartSquare) {
+          onSquareClick(dragStartSquare.r, dragStartSquare.c);
+        }
+        return;
+      }
+
+      // ドラッグ終了後のドロップ判定
+      const boardContainer = document.getElementById('board-container');
+      const rect = boardContainer.getBoundingClientRect();
+      const sqSize = rect.width / 8;
+
+      const relX = e.clientX - rect.left;
+      const relY = e.clientY - rect.top;
+
+      if (relX >= 0 && relX < rect.width && relY >= 0 && relY < rect.height) {
+        const displayC = Math.floor(relX / sqSize);
+        const displayR = Math.floor(relY / sqSize);
+        const r = isFlipped ? 7 - displayR : displayR;
+        const c = isFlipped ? 7 - displayC : displayC;
+
+        if (dragStartSquare && (dragStartSquare.r !== r || dragStartSquare.c !== c)) {
+          const move = validMoves.find(m => m.to.r === r && m.to.c === c);
+          if (move) {
+            if (move.isPromotion) {
+              showPromotionModal(move);
+            } else {
+              executeMove(move); // ←アニメーションさせず、直接駒を確定させる
+            }
+            selectedSquare = null;
+            validMoves = [];
+            updateBoardDOM();
+            return;
+          }
+        }
+      }
+
+      if (dragStartSquare) {
+        selectedSquare = dragStartSquare;
+        validMoves = getLegalMoves(board, turn, castlingRights, enPassantTarget).filter(m => m.from.r === dragStartSquare.r && m.from.c === dragStartSquare.c);
+      }
+      updateBoardDOM();
+    }
     function onSquareClickByIndex(idx) {
       // ▼ エディタモード中のときはガードを無視してクリック処理へ通す
       if (isEditorMode) {
@@ -3518,31 +3687,6 @@ function updateAiThinkingUI() {
       }
     }
 
-    // 棋譜セルに評価記号の色と背景色を反映して出力する関数
-    function formatMoveCell(tdElement, moveObj, isSelected) {
-      const san = moveObj.san;
-      const ann = moveObj.annotation;
-
-      // 基本のテキストを設定
-      tdElement.textContent = san;
-
-      // 基本のクラス設定（選択中の場合はハイライト）
-      tdElement.className = `py-1.5 px-2 transition-colors ${isSelected ? 'bg-slate-200 font-bold rounded' : ''}`;
-
-      if (!ann) return;
-
-      // 評価記号に応じて、セルの背景色と文字色を動的に変更
-      if (ann === '??' || ann === '?') {
-        // 悪手・大悪手：薄い赤の背景 ＋ 赤文字
-        tdElement.classList.add('bg-rose-100', 'text-rose-700', 'font-bold', 'rounded');
-      } else if (ann === '?!') {
-        // 疑問手：薄いオレンジの背景 ＋ オレンジ文字
-        tdElement.classList.add('bg-amber-100', 'text-amber-700', 'font-bold', 'rounded');
-      } else if (ann === '!') {
-        // 好手：薄い緑の背景 ＋ 緑文字
-        tdElement.classList.add('bg-emerald-100', 'text-emerald-700', 'font-bold', 'rounded');
-      }
-    }
 
     // 棋譜テーブルを描画する関数（formatMoveCellを呼び出すように修正）
     function renderHistoryTable() {
