@@ -1,4 +1,3 @@
-[readme_md.md](https://github.com/user-attachments/files/35560169/readme_md.md)
 # ♔ Chess Web App
 
 レスポンシブ対応かつモダンなUIを備えた、ブラウザで遊べる高機能なチェスアプリケーションです。対人戦（2人プレイ）だけでなく、Stockfish AIとの対戦、タイマー機能、盤面エディタ、PGN/FENのインポート・エクスポートなど多彩な機能を搭載しています。
